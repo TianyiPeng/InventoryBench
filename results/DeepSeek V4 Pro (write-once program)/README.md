@@ -1,10 +1,10 @@
 # DeepSeek V4 Pro (write-once program)
 
-**Normalized reward: 0.6375 across all 1,320 InventoryBench instances.**
+**Overall Score**: 0.6375 (all 1,320 instances)
 
 Authors: Hanyue Shen, Xinling Liao, Yi'ou Yu, William Eiers (YH Intelligence Technology).
 
-DeepSeek V4 Pro writes ordering programs once, at design time. A machine fits their parameters on self-generated development data. The frozen programs then make every ordering decision with zero LLM calls during evaluation.
+DeepSeek V4 Pro writes ordering programs once, at design time. A machine fits their parameters on separately built development data. The frozen programs then make every ordering decision with zero LLM calls during evaluation.
 
 | Category | Instances | Score |
 |---|---:|---:|
@@ -18,13 +18,13 @@ DeepSeek V4 Pro writes ordering programs once, at design time. A machine fits th
 
 The full-precision overall score is `0.6375357886019859`. It is the mean normalized reward over instances, as computed by `eval/evaluate_results.py`.
 
-The programs use the official policy interface and observed inventory history. They receive promised lead time at initialization; actual lead times and future demand are unavailable to the programs. Parameters are fitted on self-generated development data; benchmark test demand and lead-time values are not used for fitting or selection. The entry was frozen and hashed before its scored pass.
+The programs use the official policy interface and observed inventory history. They receive promised lead time at initialization; actual lead times and future demand are unavailable to the programs. Parameters are fitted on separately built development data; benchmark test demand and lead-time values are not used for fitting or selection. The entry was frozen and hashed before its scored pass.
 
 The method draws on ideas from [SabreAgent (Liu et al., arXiv:2609.19760)](https://arxiv.org/abs/2609.19760). All model calls occur at design time.
 
-**Lost-order accounting.** These results use the official `eval/run_baseline_policy.py` harness, which excludes lost orders from `in_transit_total`. The environment used for the published rows retains them. The OR capped base-stock policy scores 0.5208 under the submission harness versus 0.4447 under the published-row accounting; the difference is confined to the stochastic categories. This entry uses the submission-harness accounting. Under the published-row accounting, the same method scores 0.6375 (0.63746).
+**Lost-order accounting.** These results use the official `eval/run_baseline_policy.py` harness, which excludes lost orders from `in_transit_total` (`eval/run_baseline_policy.py`, lines 162-166). The environment used for the published rows retains them (`or_agent/envs/VendingMachine/env.py`, lines 250-254). The OR capped base-stock policy scores 0.5208 under the submission harness versus 0.4447 under the published-row accounting; the difference is confined to the stochastic categories. Under the published-row accounting, the same method, with its stochastic-lead-time programs written and fitted for that accounting, scores 0.6375 (0.63746).
 
-The submission contains all 1,320 order-decision CSVs in `results/`, the evaluator summary in `scores.json`, and frozen-artifact identifiers in `ARTIFACT_HASHES.json`. The hashes identify the retained entry and bind this result package to it. The original freeze hash and the portable entry hashes are listed separately because the portable copy uses relative program paths.
+The submission contains all 1,320 order-decision CSVs in `results/`, the evaluator summary in `scores.json`, and the frozen entry's hash with the result-package checksums in `ARTIFACT_HASHES.json`.
 
 To rescore the submitted decisions, run this from the repository root with NumPy, pandas, and the benchmark CSVs materialized from Git LFS:
 
