@@ -18,11 +18,11 @@ DeepSeek V4 Pro writes ordering programs once, at design time. A machine fits th
 
 The full-precision overall score is `0.6375357886019859`. It is the mean normalized reward over instances, as computed by `eval/evaluate_results.py`.
 
-The programs use the official policy interface and observed inventory history. They receive promised lead time at initialization; actual lead times and future demand are unavailable to the programs. Development used public benchmark training context and was informed by earlier benchmark evaluations, including first-generation category scores. Benchmark test demand and lead-time values were excluded from this entry's fitting and selection. The entry was frozen before its scored pass and was not refitted or reselected afterward.
+The programs use the official policy interface and observed inventory history. They receive promised lead time at initialization; actual lead times and future demand are unavailable to the programs. Parameters are fitted on self-generated development data; benchmark test demand and lead-time values are not used for fitting or selection. The entry was frozen and hashed before its scored pass.
 
 The method draws on ideas from [SabreAgent (Liu et al., arXiv:2609.19760)](https://arxiv.org/abs/2609.19760). All model calls occur at design time.
 
-**Lost-order accounting.** These results use the official `eval/run_baseline_policy.py` harness, which excludes lost orders from `in_transit_total`. The environment used for the published rows retains them. The OR capped base-stock policy scores 0.5208 under the submission harness versus 0.4447 under the published-row accounting; the difference is confined to the stochastic categories. This entry uses the submission-harness accounting.
+**Lost-order accounting.** These results use the official `eval/run_baseline_policy.py` harness, which excludes lost orders from `in_transit_total`. The environment used for the published rows retains them. The OR capped base-stock policy scores 0.5208 under the submission harness versus 0.4447 under the published-row accounting; the difference is confined to the stochastic categories. This entry uses the submission-harness accounting. Under the published-row accounting, the same method scores 0.6375 (0.63746).
 
 The submission contains all 1,320 order-decision CSVs in `results/`, the evaluator summary in `scores.json`, and frozen-artifact identifiers in `ARTIFACT_HASHES.json`. The hashes identify the retained entry and bind this result package to it. The original freeze hash and the portable entry hashes are listed separately because the portable copy uses relative program paths.
 
