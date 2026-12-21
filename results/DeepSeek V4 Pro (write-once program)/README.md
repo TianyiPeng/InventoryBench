@@ -2,7 +2,7 @@
 
 **Overall Score**: 0.6375 (all 1,320 instances)
 
-Authors: Hanyue Shen, Xinling Liao, Yi'ou Yu, William Eiers (YH Intelligence Technology).
+Authors: Hanyue Shen, Xinling Liao, Yi'ou Yu (YH Intelligence Technology); William Eiers (Stevens Institute of Technology).
 
 DeepSeek V4 Pro writes ordering programs once, at design time. A machine fits their parameters on separately built development data. The programs then make every ordering decision with zero LLM calls during evaluation.
 
