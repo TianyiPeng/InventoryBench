@@ -82,7 +82,8 @@ class InventoryPolicy:
             period: Current period number (1-indexed)
             current_date: Date string for current period (e.g., "2019-07-01")
             on_hand_inventory: Current on-hand inventory level
-            in_transit_total: Total units in transit (not yet arrived)
+            in_transit_total: Total units ordered but not yet arrived. Lost
+                orders never arrive and stay in this total.
             previous_demand: Actual demand observed in previous period
             previous_order: Order quantity you placed in previous period
             previous_arrivals: Units that arrived in previous period

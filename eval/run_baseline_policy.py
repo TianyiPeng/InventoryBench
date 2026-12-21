@@ -110,6 +110,10 @@ def simulate_instance(
     # State tracking
     on_hand_inventory = 0.0
     in_transit_orders = {}  # {arrival_period: quantity}
+    # Lost orders (lead_time=inf) never arrive, but the policy cannot tell them
+    # apart from delayed ones, so they stay in the reported in-transit total.
+    # This matches or_agent/envs/VendingMachine/env.py, used for the published rows.
+    lost_orders_total = 0.0
     
     previous_demand = 0.0
     previous_order = 0.0
@@ -136,7 +140,7 @@ def simulate_instance(
         # === PERIOD EXECUTION SEQUENCE ===
         
         # 1. DECISION PHASE: Policy decides order
-        in_transit_total = sum(in_transit_orders.values())
+        in_transit_total = sum(in_transit_orders.values()) + lost_orders_total
         
         order_quantity = policy.get_order(
             period=period,
@@ -163,7 +167,9 @@ def simulate_instance(
         if not np.isinf(actual_lead_time):
             arrival_period = period + actual_lead_time
             in_transit_orders[arrival_period] = in_transit_orders.get(arrival_period, 0) + order_quantity
-        # If lead_time=inf, order is lost (never added to in_transit_orders)
+        else:
+            # Lost order: never arrives, but still shows as in transit
+            lost_orders_total += order_quantity
         
         # 2. ARRIVAL RESOLUTION: Process arrivals for this period
         arrivals = in_transit_orders.pop(period, 0)

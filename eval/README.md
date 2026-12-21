@@ -98,7 +98,7 @@ Your policy receives at initialization:
 | `period` | Current period number (1-indexed) |
 | `current_date` | Date string (e.g., "2019-07-01") |
 | `on_hand_inventory` | Current inventory level |
-| `in_transit_total` | Total units ordered but not yet arrived |
+| `in_transit_total` | Total units ordered but not yet arrived. Includes lost orders, which never arrive and are never removed |
 | `previous_demand` | Actual demand from last period |
 | `previous_order` | Your order from last period |
 | `previous_arrivals` | Units that arrived last period |
@@ -124,6 +124,7 @@ Key points:
 - Orders placed in period N arrive in period N+L (L = actual lead time)
 - Actual lead times may differ from promised (especially in `lead_time_stochastic/`)
 - Some orders may be lost (lead_time = infinity) and never arrive
+- Lost orders are not revealed: they remain in `in_transit_total` for the rest of the episode, exactly as in the environment used for the paper's results. Track `previous_order` and `previous_arrivals` yourself to infer what was lost
 - Real trajectories have 47 periods; synthetic have 50
 
 ## Evaluation Metric
