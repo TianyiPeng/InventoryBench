@@ -2,6 +2,8 @@
 Independent implementation informed by SabreAgent, not its authors artifact.
 ORAgent adapted from TianyiPeng/InventoryBench (MIT license, see repository LICENSE).
 No files, paths, future demand or hidden supply are read at runtime.
+With stochastic lead times the policy does not use in_transit_total either: lost
+orders are not revealed, so they are inferred from orders and arrivals only.
 """
 
 import io
@@ -94,7 +96,8 @@ class InventoryPolicy:
             period: Current period number (1-indexed)
             current_date: Date string for current period (e.g., "2019-07-01")
             on_hand_inventory: Current on-hand inventory level
-            in_transit_total: Total units in transit (not yet arrived)
+            in_transit_total: Total units ordered but not yet arrived. Lost
+                orders never arrive and stay in this total.
             previous_demand: Actual demand observed in previous period
             previous_order: Order quantity you placed in previous period
             previous_arrivals: Units that arrived in previous period
@@ -555,79 +558,7 @@ class RolloutProjection(TwoSpaceProjection):
     def reset(self):
         super().reset()
         if self.promised_lead_time == 2:
-            self.survived = 3.0
-            self.destroyed = 1.0
-            self.last_transit = 0.0
-            self.surviving_orders = {}
             self.roll_rng = np.random.default_rng(1042028)
-
-    def get_order(self, period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit):
-        if self.promised_lead_time != 2 or self.rollout.get('original', False):
-            return super().get_order(period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit)
-        if period > 1:
-            if self.prediction is not None:
-                self._learn(previous_demand, *self.prediction)
-            self.history.append(previous_demand)
-            if previous_order > 0:
-                lost = self.last_transit + previous_order - previous_arrivals - in_transit_total
-                if lost > 0.5 * previous_order:
-                    self.destroyed += 1.0
-                else:
-                    self.survived += 1.0
-                    self.surviving_orders[period - 1] = previous_order
-        self.last_transit = in_transit_total
-        h = self.rollout['horizon']
-        k = self.rollout['paths']
-        f, s = forecasts(self.history, h + 2)
-        self.prediction = (f[:, 0].copy(), s.copy())
-        w = np.exp(self.log_weights)
-        w /= w.sum()
-        member = self.roll_rng.choice(len(w), k, p=w)
-        noise = self.roll_rng.standard_t(5, size=(k, h)) * np.sqrt(3 / 5)
-        demand = np.maximum(0.0, f[member, :h] + s[member, None] * noise)
-        rate = np.maximum(1.0, np.convolve(w @ f, np.ones(3) / 3, mode='valid')[:h])
-        survival = np.clip(self.survived / (self.survived + self.destroyed), 0.2, 1.0)
-        alive = self.roll_rng.random((k, h)) < survival
-        leads = self.roll_rng.integers(1, 4, size=(k, h))
-        weights = np.array([self.surviving_orders.get(period - age, 0.0) * (4 - age) / 3 for age in (1, 2, 3)])
-        if weights.sum() == 0:
-            weights = np.array([0.5, 1 / 3, 1 / 6])
-        weights /= weights.sum()
-        committed = np.zeros((k, h + 3))
-        for age, weight in zip((1, 2, 3), weights):
-            residual = self.roll_rng.integers(0, 4 - age, size=k)
-            committed[np.arange(k), residual] += in_transit_total * weight
-        self.surviving_orders = {t: q for t, q in self.surviving_orders.items() if t >= period - 3}
-        theta = self.parameters[:, 0, None]
-        cap = self.parameters[:, 1, None]
-        n = len(theta)
-        stock = np.full((n, k), on_hand_inventory, dtype=float)
-        transit = np.full((n, k), in_transit_total, dtype=float)
-        receipts = np.broadcast_to(committed, (n, k, h + 3)).copy()
-        reward = np.zeros((n, k))
-        actions = None
-        for step in range(h):
-            order = np.floor(np.maximum(0.0, np.minimum(cap * rate[step], theta * rate[step] - stock - transit)))
-            if step == 0:
-                actions = order[:, 0].copy()
-            finite = order * alive[None, :, step]
-            transit += finite
-            for delay in (1, 2, 3):
-                receipts[:, :, step + delay] += finite * (leads[None, :, step] == delay)
-            received = receipts[:, :, step]
-            transit -= received
-            stock += received
-            sold = np.minimum(stock, demand[None, :, step])
-            stock -= sold
-            reward += profit_per_unit * sold - holding_cost_per_unit * stock
-        reward -= holding_cost_per_unit * stock * stock / (2 * rate[-1])
-        values = reward.mean(axis=1)
-        if self.rollout['blend']:
-            scale = max(1e-09, float(np.median(reward.std(axis=1, ddof=1) / np.sqrt(k))))
-            blend = np.exp(np.maximum(-700.0, (values - values.max()) / scale))
-            blend /= blend.sum()
-            return max(0, int(np.floor(blend @ actions)))
-        return int(actions[np.argmax(values)])
 
 """Cost-conditioned training selector over the already frozen model grid."""
 import numpy as np
@@ -1003,75 +934,6 @@ class SupplyBankProjection(CostLevelProjection):
         ll = gammaln((nu + 1) / 2) - gammaln(nu / 2) - 0.5 * np.log(nu * np.pi) - np.log(scale) - (nu + 1) / 2 * np.log1p(z * z / nu)
         self.log_weights = self.profile['discount'] * self.log_weights + ll
         self.log_weights -= self.log_weights.max()
-
-    def get_order(self, period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit):
-        if self.promised_lead_time != 2 or self.supply_extension.get('baseline', False):
-            return super().get_order(period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit)
-        if period > 1:
-            if self.prediction is not None:
-                self._learn(previous_demand, *self.prediction)
-            self.history.append(previous_demand)
-            if previous_order > 0:
-                lost = self.last_transit + previous_order - previous_arrivals - in_transit_total
-                if lost > 0.5 * previous_order:
-                    self.destroyed += 1.0
-                else:
-                    self.survived += 1.0
-                    self.surviving_orders[period - 1] = previous_order
-        self.last_transit = in_transit_total
-        h = self.rollout['horizon']
-        k = self.rollout['paths']
-        f, s = self._supply_forecast(self.history, h + 2)
-        self.prediction = (f[:, 0].copy(), s.copy())
-        w = np.exp(self.log_weights)
-        w /= w.sum()
-        member = self.roll_rng.choice(len(w), k, p=w)
-        noise = self.roll_rng.standard_t(5, size=(k, h)) * np.sqrt(3 / 5)
-        demand = np.maximum(0.0, f[member, :h] + s[member, None] * noise)
-        rate = np.maximum(1.0, np.convolve(w @ f, np.ones(3) / 3, mode='valid')[:h])
-        survival = np.clip(self.survived / (self.survived + self.destroyed), 0.2, 1.0)
-        alive = self.roll_rng.random((k, h)) < survival
-        leads = self.roll_rng.integers(1, 4, size=(k, h))
-        weights = np.array([self.surviving_orders.get(period - age, 0.0) * (4 - age) / 3 for age in (1, 2, 3)])
-        if weights.sum() == 0:
-            weights = np.array([0.5, 1 / 3, 1 / 6])
-        weights /= weights.sum()
-        committed = np.zeros((k, h + 3))
-        for age, weight in zip((1, 2, 3), weights):
-            residual = self.roll_rng.integers(0, 4 - age, size=k)
-            committed[np.arange(k), residual] += in_transit_total * weight
-        self.surviving_orders = {t: q for t, q in self.surviving_orders.items() if t >= period - 3}
-        parameters = self.refined_parameters if self.supply_extension['refine'] else self.parameters
-        theta = parameters[:, 0, None]
-        cap = parameters[:, 1, None]
-        n = len(theta)
-        stock = np.full((n, k), on_hand_inventory, dtype=float)
-        transit = np.full((n, k), in_transit_total, dtype=float)
-        receipts = np.broadcast_to(committed, (n, k, h + 3)).copy()
-        reward = np.zeros((n, k))
-        actions = None
-        for step in range(h):
-            order = np.floor(np.maximum(0.0, np.minimum(cap * rate[step], theta * rate[step] - stock - transit)))
-            if step == 0:
-                actions = order[:, 0].copy()
-            finite = order * alive[None, :, step]
-            transit += finite
-            for delay in (1, 2, 3):
-                receipts[:, :, step + delay] += finite * (leads[None, :, step] == delay)
-            received = receipts[:, :, step]
-            transit -= received
-            stock += received
-            sold = np.minimum(stock, demand[None, :, step])
-            stock -= sold
-            reward += profit_per_unit * sold - holding_cost_per_unit * stock
-        reward -= holding_cost_per_unit * stock * stock / (2 * rate[-1])
-        values = reward.mean(axis=1)
-        if self.rollout['blend']:
-            scale = max(1e-09, float(np.median(reward.std(axis=1, ddof=1) / np.sqrt(k))))
-            blend = np.exp(np.maximum(-700.0, (values - values.max()) / scale))
-            blend /= blend.sum()
-            return max(0, int(np.floor(blend @ actions)))
-        return int(actions[np.argmax(values)])
 
 class InventoryBenchPolicy(SupplyBankProjection):
     profile=FrozenLevelCostPolicy.profile
@@ -1564,331 +1426,67 @@ class InventoryBenchPolicy(QMCProjection):
 
 ParentPolicy=InventoryBenchPolicy
 
-"""Exact belief over outstanding finite-lead receipts from public observations.
+"""Stochastic lead times: belief over open orders, and the rollout that uses it.
 
-Supply assumption: independently lost orders or a uniform finite lead in 1..3,
-matching the documented benchmark. Actual lead times are never observed.
-Only the stochastic branch changes; all forecast and rollout coefficients stay
-at the frozen parent. Parent random draws are consumed identically.
+Supply assumption, as documented for the benchmark: each order independently
+arrives after 1, 2 or 3 periods or never, with probability 1/4 each. Actual lead
+times and losses are never observed. A lost order stays in in_transit_total, so
+that total does not show what will still arrive. This branch ignores it and
+learns only from previous_order and previous_arrivals. Fixed lead times are
+inherited unchanged.
 """
 import numpy as np
+from numba import njit
 
 class ReceiptBelief:
+    """Exact posterior over the units still to arrive in the next three periods.
+
+    A state holds the units due in 1, 2 and 3 periods. An order that may be lost
+    is carried as separate states, with and without its units, until arrivals (or
+    their absence) rule some of them out.
+    """
 
     def __init__(self):
         self.states = {(0.0, 0.0, 0.0): 1.0}
-        self.previous_transit = 0.0
 
-    def observe(self, previous_order, previous_arrivals, transit):
-        """Condition old receipts, shift one period, add the last surviving order."""
-        q = float(previous_order)
-        survived = float(transit) - self.previous_transit + float(previous_arrivals)
-        if abs(survived) < 1e-07:
-            survived = 0.0
-        elif abs(survived - q) < 1e-07:
-            survived = q
-        else:
-            raise ValueError('Supply observation incompatible with whole-order loss')
+    def observe(self, previous_order, previous_arrivals):
+        """Keep states that match the arrivals, shift one period, add the last order."""
         updated = {}
         for state, probability in self.states.items():
             if abs(state[0] - previous_arrivals) > 1e-07:
                 continue
-            shifted = np.array([state[1], state[2], 0.0])
-            for delay in (0, 1, 2):
-                next_state = shifted.copy()
-                next_state[delay] += survived
+            for due in (0, 1, 2, None):
+                next_state = [state[1], state[2], 0.0]
+                if due is not None:
+                    next_state[due] += float(previous_order)
                 key = tuple(next_state)
-                updated[key] = updated.get(key, 0.0) + probability / 3.0
+                updated[key] = updated.get(key, 0.0) + probability / 4.0
         total = sum(updated.values())
         if total <= 0:
-            raise ValueError('Arrivals incompatible with finite-lead receipt belief')
+            raise ValueError('Arrivals incompatible with the assumed lead times')
         self.states = {state: p / total for state, p in sorted(updated.items())}
-        if any((abs(sum(state) - transit) > 1e-07 for state in self.states)):
-            raise ValueError('Posterior transit does not match public total')
-        self.previous_transit = float(transit)
 
-    def sample(self, paths, rng, stratified):
-        probability = np.array(list(self.states.values()))
-        cumulative = np.cumsum(probability)
+    def mean(self):
+        """Expected units that will still arrive."""
+        return sum(probability * sum(state) for state, probability in self.states.items())
+
+    def sample(self, paths, rng):
+        """One state per path, stratified over the posterior."""
+        cumulative = np.cumsum(list(self.states.values()))
         cumulative[-1] = 1.0
-        if stratified:
-            uniforms = (np.arange(paths) + rng.random(paths)) / paths
-            rng.shuffle(uniforms)
-        else:
-            uniforms = rng.random(paths)
-        indices = np.searchsorted(cumulative, uniforms)
-        return np.array(list(self.states))[indices]
-
-class BeliefProjection(ParentPolicy):
-    belief_setting = dict(baseline=True)
-
-    def reset(self):
-        super().reset()
-        self.receipt_belief = ReceiptBelief()
-        self.receipt_rng = np.random.default_rng(1050429)
-
-    def get_order(self, period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit):
-        if self.promised_lead_time != 2 or self.belief_setting.get('baseline', False):
-            return super().get_order(period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit)
-        if period > 1:
-            self.receipt_belief.observe(previous_order, previous_arrivals, in_transit_total)
-            if self.prediction is not None:
-                self._learn(previous_demand, *self.prediction)
-            self.history.append(previous_demand)
-            if previous_order > 0:
-                lost = self.last_transit + previous_order - previous_arrivals - in_transit_total
-                if lost > 0.5 * previous_order:
-                    self.destroyed += 1.0
-                else:
-                    self.survived += 1.0
-                    self.surviving_orders[period - 1] = previous_order
-        self.last_transit = in_transit_total
-        h = self.rollout['horizon']
-        k = self.rollout['paths']
-        f, s = self._supply_forecast(self.history, h + 2)
-        self.prediction = (f[:, 0].copy(), s.copy())
-        w = np.exp(self.log_weights)
-        w /= w.sum()
-        member = self.roll_rng.choice(len(w), k, p=w)
-        noise = self.roll_rng.standard_t(5, size=(k, h)) * np.sqrt(3 / 5)
-        demand = np.maximum(0.0, f[member, :h] + s[member, None] * noise)
-        rate = np.maximum(1.0, np.convolve(w @ f, np.ones(3) / 3, mode='valid')[:h])
-        survival = np.clip(self.survived / (self.survived + self.destroyed), 0.2, 1.0)
-        alive = self.roll_rng.random((k, h)) < survival
-        leads = self.roll_rng.integers(1, 4, size=(k, h))
-        for age in (1, 2, 3):
-            self.roll_rng.integers(0, 4 - age, size=k)
-        committed = np.zeros((k, h + 3))
-        committed[:, :3] = self.receipt_belief.sample(k, self.receipt_rng, self.belief_setting['stratified'])
-        self.surviving_orders = {t: q for t, q in self.surviving_orders.items() if t >= period - 3}
-        parameters = self.refined_parameters if self.supply_extension['refine'] else self.parameters
-        theta = parameters[:, 0, None]
-        cap = parameters[:, 1, None]
-        n = len(theta)
-        stock = np.full((n, k), on_hand_inventory, dtype=float)
-        transit = np.full((n, k), in_transit_total, dtype=float)
-        receipts = np.broadcast_to(committed, (n, k, h + 3)).copy()
-        reward = np.zeros((n, k))
-        actions = None
-        for step in range(h):
-            order = np.floor(np.maximum(0.0, np.minimum(cap * rate[step], theta * rate[step] - stock - transit)))
-            if step == 0:
-                actions = order[:, 0].copy()
-            finite = order * alive[None, :, step]
-            transit += finite
-            for delay in (1, 2, 3):
-                receipts[:, :, step + delay] += finite * (leads[None, :, step] == delay)
-            received = receipts[:, :, step]
-            transit -= received
-            stock += received
-            sold = np.minimum(stock, demand[None, :, step])
-            stock -= sold
-            reward += profit_per_unit * sold - holding_cost_per_unit * stock
-        reward -= holding_cost_per_unit * stock * stock / (2 * rate[-1])
-        values = reward.mean(axis=1)
-        if self.rollout['blend']:
-            scale = max(1e-09, float(np.median(reward.std(axis=1, ddof=1) / np.sqrt(k))))
-            blend = np.exp(np.maximum(-700.0, (values - values.max()) / scale))
-            blend /= blend.sum()
-            return max(0, int(np.floor(blend @ actions)))
-        return int(actions[np.argmax(values)])
-
-class InventoryBenchPolicy(BeliefProjection):
-    belief_setting={'stratified': True}
-
-ParentPolicy=InventoryBenchPolicy
-
-"""Common-random-number-aware regularization of capped-policy rollout values.
-
-Only the stochastic action aggregation changes. The exact receipt filter,
-forecast distribution, simulation paths, candidate controls, and horizon are
-identical to the complete frozen receipt parent. Paired uncertainty removes
-pathwise reward shocks shared by candidate policies before setting softmax
-regularization. One global multiplier is selected on generated training.
-"""
-import numpy as np
-
-def paired_action(reward, actions, temperature):
-    values = reward.mean(axis=1)
-    best = int(np.argmax(values))
-    differences = reward - reward[best:best + 1]
-    scale = max(1e-09, float(temperature * np.median(differences.std(axis=1, ddof=1) / np.sqrt(reward.shape[1]))))
-    weights = np.exp(np.maximum(-700.0, (values - values[best]) / scale))
-    weights /= weights.sum()
-    return max(0, int(np.floor(weights @ actions)))
-
-class PairedProjection(ParentPolicy):
-    regularization_setting = dict(baseline=True)
-
-    def get_order(self, period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit):
-        if self.promised_lead_time != 2 or self.regularization_setting.get('baseline', False):
-            return super().get_order(period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit)
-        if period > 1:
-            self.receipt_belief.observe(previous_order, previous_arrivals, in_transit_total)
-            if self.prediction is not None:
-                self._learn(previous_demand, *self.prediction)
-            self.history.append(previous_demand)
-            if previous_order > 0:
-                lost = self.last_transit + previous_order - previous_arrivals - in_transit_total
-                if lost > 0.5 * previous_order:
-                    self.destroyed += 1.0
-                else:
-                    self.survived += 1.0
-                    self.surviving_orders[period - 1] = previous_order
-        self.last_transit = in_transit_total
-        h = self.rollout['horizon']
-        k = self.rollout['paths']
-        f, s = self._supply_forecast(self.history, h + 2)
-        self.prediction = (f[:, 0].copy(), s.copy())
-        w = np.exp(self.log_weights)
-        w /= w.sum()
-        member = self.roll_rng.choice(len(w), k, p=w)
-        noise = self.roll_rng.standard_t(5, size=(k, h)) * np.sqrt(3 / 5)
-        demand = np.maximum(0.0, f[member, :h] + s[member, None] * noise)
-        rate = np.maximum(1.0, np.convolve(w @ f, np.ones(3) / 3, mode='valid')[:h])
-        survival = np.clip(self.survived / (self.survived + self.destroyed), 0.2, 1.0)
-        alive = self.roll_rng.random((k, h)) < survival
-        leads = self.roll_rng.integers(1, 4, size=(k, h))
-        for age in (1, 2, 3):
-            self.roll_rng.integers(0, 4 - age, size=k)
-        committed = np.zeros((k, h + 3))
-        committed[:, :3] = self.receipt_belief.sample(k, self.receipt_rng, self.belief_setting['stratified'])
-        self.surviving_orders = {t: q for t, q in self.surviving_orders.items() if t >= period - 3}
-        parameters = self.refined_parameters if self.supply_extension['refine'] else self.parameters
-        theta = parameters[:, 0, None]
-        cap = parameters[:, 1, None]
-        n = len(theta)
-        stock = np.full((n, k), on_hand_inventory, dtype=float)
-        transit = np.full((n, k), in_transit_total, dtype=float)
-        receipts = np.broadcast_to(committed, (n, k, h + 3)).copy()
-        reward = np.zeros((n, k))
-        actions = None
-        for step in range(h):
-            order = np.floor(np.maximum(0.0, np.minimum(cap * rate[step], theta * rate[step] - stock - transit)))
-            if step == 0:
-                actions = order[:, 0].copy()
-            finite = order * alive[None, :, step]
-            transit += finite
-            for delay in (1, 2, 3):
-                receipts[:, :, step + delay] += finite * (leads[None, :, step] == delay)
-            received = receipts[:, :, step]
-            transit -= received
-            stock += received
-            sold = np.minimum(stock, demand[None, :, step])
-            stock -= sold
-            reward += profit_per_unit * sold - holding_cost_per_unit * stock
-        reward -= holding_cost_per_unit * stock * stock / (2 * rate[-1])
-        values = reward.mean(axis=1)
-        return paired_action(reward, actions, self.regularization_setting['temperature'])
-
-class InventoryBenchPolicy(PairedProjection):
-    regularization_setting={'temperature': 2.0}
-
-ParentPolicy=InventoryBenchPolicy
-
-"""Use the documented supply law or stronger shrinkage in stochastic rollout.
-Uniform lead times1,2,3,infinity imply known survival0.75. The exact paired
-parent instead updates a Beta(3,1) mean from past positive-order receipts.
-Only this survival estimate changes; forecasts, receipt inference, horizon,
-paths, action aggregation, and all deterministic-lead branches are inherited.
-"""
-import numpy as np
-
-def paired_action(reward, actions, temperature):
-    values = reward.mean(axis=1)
-    best = int(np.argmax(values))
-    differences = reward - reward[best:best + 1]
-    scale = max(1e-09, float(temperature * np.median(differences.std(axis=1, ddof=1) / np.sqrt(reward.shape[1]))))
-    weights = np.exp(np.maximum(-700.0, (values - values[best]) / scale))
-    weights /= weights.sum()
-    return max(0, int(np.floor(weights @ actions)))
-
-class SupplyPriorProjection(ParentPolicy):
-    supply_prior_setting = dict(baseline=True)
-
-    def reset(self):
-        super().reset()
-        if self.promised_lead_time == 2 and (not self.supply_prior_setting.get('baseline', False)):
-            total = self.supply_prior_setting.get('prior_count', 4.0)
-            self.survived = 0.75 * total
-            self.destroyed = 0.25 * total
-
-    def get_order(self, period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit):
-        if self.promised_lead_time != 2 or self.supply_prior_setting.get('baseline', False):
-            return super().get_order(period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit)
-        if period > 1:
-            self.receipt_belief.observe(previous_order, previous_arrivals, in_transit_total)
-            if self.prediction is not None:
-                self._learn(previous_demand, *self.prediction)
-            self.history.append(previous_demand)
-            if previous_order > 0:
-                lost = self.last_transit + previous_order - previous_arrivals - in_transit_total
-                if lost > 0.5 * previous_order:
-                    self.destroyed += 1.0
-                else:
-                    self.survived += 1.0
-                    self.surviving_orders[period - 1] = previous_order
-        self.last_transit = in_transit_total
-        h = self.rollout['horizon']
-        k = self.rollout['paths']
-        f, s = self._supply_forecast(self.history, h + 2)
-        self.prediction = (f[:, 0].copy(), s.copy())
-        w = np.exp(self.log_weights)
-        w /= w.sum()
-        member = self.roll_rng.choice(len(w), k, p=w)
-        noise = self.roll_rng.standard_t(5, size=(k, h)) * np.sqrt(3 / 5)
-        demand = np.maximum(0.0, f[member, :h] + s[member, None] * noise)
-        rate = np.maximum(1.0, np.convolve(w @ f, np.ones(3) / 3, mode='valid')[:h])
-        survival = 0.75 if self.supply_prior_setting.get('known_probability', False) else np.clip(self.survived / (self.survived + self.destroyed), 0.2, 1.0)
-        alive = self.roll_rng.random((k, h)) < survival
-        leads = self.roll_rng.integers(1, 4, size=(k, h))
-        for age in (1, 2, 3):
-            self.roll_rng.integers(0, 4 - age, size=k)
-        committed = np.zeros((k, h + 3))
-        committed[:, :3] = self.receipt_belief.sample(k, self.receipt_rng, self.belief_setting['stratified'])
-        self.surviving_orders = {t: q for t, q in self.surviving_orders.items() if t >= period - 3}
-        parameters = self.refined_parameters if self.supply_extension['refine'] else self.parameters
-        theta = parameters[:, 0, None]
-        cap = parameters[:, 1, None]
-        n = len(theta)
-        stock = np.full((n, k), on_hand_inventory, dtype=float)
-        transit = np.full((n, k), in_transit_total, dtype=float)
-        receipts = np.broadcast_to(committed, (n, k, h + 3)).copy()
-        reward = np.zeros((n, k))
-        actions = None
-        for step in range(h):
-            order = np.floor(np.maximum(0.0, np.minimum(cap * rate[step], theta * rate[step] - stock - transit)))
-            if step == 0:
-                actions = order[:, 0].copy()
-            finite = order * alive[None, :, step]
-            transit += finite
-            for delay in (1, 2, 3):
-                receipts[:, :, step + delay] += finite * (leads[None, :, step] == delay)
-            received = receipts[:, :, step]
-            transit -= received
-            stock += received
-            sold = np.minimum(stock, demand[None, :, step])
-            stock -= sold
-            reward += profit_per_unit * sold - holding_cost_per_unit * stock
-        reward -= holding_cost_per_unit * stock * stock / (2 * rate[-1])
-        values = reward.mean(axis=1)
-        return paired_action(reward, actions, 2.0)
-
-class InventoryBenchPolicy(SupplyPriorProjection):
-    supply_prior_setting={'known_probability': True}
-
-ParentPolicy=InventoryBenchPolicy
-"""Execution-only fused rollout; frozen policy sources remain unchanged.
-
-No fastmath, forecasts, RNG changes or parameter changes. The original policy
-is the submission artifact and the full official cold-replay reference.
-"""
-import ast, inspect, textwrap
-import numpy as np
-from numba import njit
+        uniforms = (np.arange(paths) + rng.random(paths)) / paths
+        rng.shuffle(uniforms)
+        return np.array(list(self.states))[np.searchsorted(cumulative, uniforms)]
 
 @njit(cache=False)
-def rollout_kernel(on_hand, transit_total, committed, parameters, factors, rate, alive, leads, demand, profit, holding):
+def rollout_kernel(on_hand, expected_transit, committed, parameters, rate, alive, leads, demand, profit, holding):
+    """Score every (theta, cap) pair on every path; also return its first order.
+
+    The first order is the real decision, so it uses the belief's mean and is the
+    same on all paths. Later orders use the path's own open orders. A simulated
+    loss is therefore known at once inside a path, which the real policy never
+    sees: later simulated orders are somewhat better informed than real ones.
+    """
     n = len(parameters)
     k, h = demand.shape
     rewards = np.zeros((n, k))
@@ -1898,20 +1496,20 @@ def rollout_kernel(on_hand, transit_total, committed, parameters, factors, rate,
         cap = parameters[j, 1]
         for path in range(k):
             stock = float(on_hand)
-            transit = float(transit_total)
             receipts = committed[path].copy()
+            open_orders = receipts.sum()
             reward = 0.0
             for step in range(h):
-                desired = max(0.0, min(cap * rate[step], theta * rate[step] - stock - transit))
-                order = np.floor(desired * factors[j]) if step == 0 else np.floor(desired)
+                transit = expected_transit if step == 0 else open_orders
+                order = np.floor(max(0.0, min(cap * rate[step], theta * rate[step] - stock - transit)))
                 if step == 0 and path == 0:
                     actions[j] = order
                 finite = order * alive[path, step]
-                transit += finite
+                open_orders += finite
                 for delay in range(1, 4):
                     receipts[step + delay] += finite * (leads[path, step] == delay)
                 received = receipts[step]
-                transit -= received
+                open_orders -= received
                 stock += received
                 sold = min(stock, demand[path, step])
                 stock -= sold
@@ -1920,35 +1518,54 @@ def rollout_kernel(on_hand, transit_total, committed, parameters, factors, rate,
             rewards[j, path] = reward
     return (rewards, actions)
 
-def make_method(original, is_candidate):
-    source = textwrap.dedent(inspect.getsource(original))
-    tree = ast.parse(source)
-    node = tree.body[0]
-    assert isinstance(node.body[0], ast.If)
-    node.body.pop(0)
-    start = next((i for i, n in enumerate(node.body) if isinstance(n, ast.Assign) and any((isinstance(t, ast.Name) and t.id == 'stock' for t in n.targets))))
-    stop = next((i for i, n in enumerate(node.body) if i > start and isinstance(n, ast.Assign) and any((isinstance(t, ast.Name) and t.id == 'values' for t in n.targets))))
-    factors = 'first_factor[:,0]' if is_candidate else 'np.ones(n)'
-    replacement = ast.parse('reward,actions=rollout_kernel(on_hand_inventory,in_transit_total,committed,parameters,' + factors + ',rate,alive,leads,demand,profit_per_unit,holding_cost_per_unit)').body
-    node.body[start:stop] = replacement
-    namespace = dict(original.__globals__, rollout_kernel=rollout_kernel)
-    exec(compile(ast.fix_missing_locations(tree), '<fused_rollout>', 'exec'), namespace)
-    method = namespace['get_order']
+def paired_action(reward, actions, temperature):
+    """Average the first orders, weighted by value relative to paired path noise."""
+    values = reward.mean(axis=1)
+    best = int(np.argmax(values))
+    differences = reward - reward[best:best + 1]
+    scale = max(1e-09, float(temperature * np.median(differences.std(axis=1, ddof=1) / np.sqrt(reward.shape[1]))))
+    weights = np.exp(np.maximum(-700.0, (values - values[best]) / scale))
+    weights /= weights.sum()
+    return max(0, int(np.floor(weights @ actions)))
 
-    def dispatch(self, *args, **kwargs):
+class StochasticSupplyProjection(ParentPolicy):
+    survival = 0.75
+    temperature = 2.0
+
+    def reset(self):
+        super().reset()
+        self.receipt_belief = ReceiptBelief()
+        self.receipt_rng = np.random.default_rng(1050429)
+
+    def get_order(self, period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit):
         if self.promised_lead_time != 2:
-            return original(self, *args, **kwargs)
-        if is_candidate and self.first_action_setting.get('baseline', False):
-            return FastParent.get_order(self, *args, **kwargs)
-        return method(self, *args, **kwargs)
-    return dispatch
+            return super().get_order(period, current_date, on_hand_inventory, in_transit_total, previous_demand, previous_order, previous_arrivals, profit_per_unit, holding_cost_per_unit)
+        if period > 1:
+            self.receipt_belief.observe(previous_order, previous_arrivals)
+            if self.prediction is not None:
+                self._learn(previous_demand, *self.prediction)
+            self.history.append(previous_demand)
+        h = self.rollout['horizon']
+        k = self.rollout['paths']
+        f, s = self._supply_forecast(self.history, h + 2)
+        self.prediction = (f[:, 0].copy(), s.copy())
+        w = np.exp(self.log_weights)
+        w /= w.sum()
+        member = self.roll_rng.choice(len(w), k, p=w)
+        noise = self.roll_rng.standard_t(5, size=(k, h)) * np.sqrt(3 / 5)
+        demand = np.maximum(0.0, f[member, :h] + s[member, None] * noise)
+        rate = np.maximum(1.0, np.convolve(w @ f, np.ones(3) / 3, mode='valid')[:h])
+        alive = self.roll_rng.random((k, h)) < self.survival
+        leads = self.roll_rng.integers(1, 4, size=(k, h))
+        for age in (1, 2, 3):
+            # Unused draws, kept so the random stream matches the first version.
+            self.roll_rng.integers(0, 4 - age, size=k)
+        committed = np.zeros((k, h + 3))
+        committed[:, :3] = self.receipt_belief.sample(k, self.receipt_rng)
+        reward, actions = rollout_kernel(on_hand_inventory, self.receipt_belief.mean(), committed, self.refined_parameters, rate, alive, leads, demand, profit_per_unit, holding_cost_per_unit)
+        return paired_action(reward, actions, self.temperature)
 
-class FastParent(ParentPolicy):
-    get_order = make_method(SupplyPriorProjection.get_order, False)
-
-InventoryBenchPolicy=FastParent
-
-ParentPolicy=InventoryBenchPolicy
+ParentPolicy=StochasticSupplyProjection
 
 """Training-only stochastic rollout paths; all other coefficients inherited."""
 
