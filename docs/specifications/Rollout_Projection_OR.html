@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rollout Projection (OR) · InventoryBench</title>
+  <link rel="stylesheet" href="../assets/css/main.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrapper header-inner">
+      <div class="site-branding">
+        <a class="site-title" href="../index.html">InventoryBench</a>
+        <p class="site-tagline">Benchmark for OR- and LLM-based inventory agents</p>
+      </div>
+      <nav class="site-nav">
+        <a href="../index.html">Home</a>
+        <a href="../dataset.html">Dataset</a>
+        <a href="../leaderboard.html">Leaderboard</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="page-content">
+    <div class="wrapper">
+      <article class="page">
+        <div class="page-content">
+          <h1>Rollout Projection (OR)</h1>
+          <p>External submission. Order decisions were submitted by the authors and re-scored by the InventoryBench maintainers with <code>eval/evaluate_results.py</code>. The method description below is the authors' own.</p>
+
+          <div style="margin: 2rem 0; padding: 1rem; background-color: #f5f5f5; border-radius: 4px;">
+            <h3>Performance Summary</h3>
+            <table style="width: 100%; border-collapse: collapse;">
+              <tr style="border-bottom: 1px solid #ddd;">
+                <th style="text-align: left; padding: 0.5rem;">Metric</th>
+                <th style="text-align: right; padding: 0.5rem;">Score</th>
+              </tr>
+              <tr style="border-bottom: 1px solid #ddd;">
+                <td style="padding: 0.5rem;">Overall Score</td>
+                <td style="text-align: right; padding: 0.5rem;"><strong>0.6322</strong></td>
+              </tr>
+              <tr style="border-bottom: 1px solid #ddd;">
+                <td style="padding: 0.5rem;">Real trajectory, Lead Time 0</td>
+                <td style="text-align: right; padding: 0.5rem;">0.7950</td>
+              </tr>
+              <tr style="border-bottom: 1px solid #ddd;">
+                <td style="padding: 0.5rem;">Real trajectory, Lead Time 4</td>
+                <td style="text-align: right; padding: 0.5rem;">0.4401</td>
+              </tr>
+              <tr style="border-bottom: 1px solid #ddd;">
+                <td style="padding: 0.5rem;">Real trajectory, Stochastic Lead Time</td>
+                <td style="text-align: right; padding: 0.5rem;">0.4555</td>
+              </tr>
+              <tr style="border-bottom: 1px solid #ddd;">
+                <td style="padding: 0.5rem;">Synthetic trajectory, Lead Time 0</td>
+                <td style="text-align: right; padding: 0.5rem;">0.8675</td>
+              </tr>
+              <tr style="border-bottom: 1px solid #ddd;">
+                <td style="padding: 0.5rem;">Synthetic trajectory, Lead Time 4</td>
+                <td style="text-align: right; padding: 0.5rem;">0.6773</td>
+              </tr>
+              <tr style="border-bottom: 1px solid #ddd;">
+                <td style="padding: 0.5rem;">Synthetic trajectory, Stochastic Lead Time</td>
+                <td style="text-align: right; padding: 0.5rem;">0.5235</td>
+              </tr>
+            </table>
+          </div>
+
+          <div style="margin: 2rem 0; padding: 1rem; background-color: #fff8f0; border-radius: 4px; border-left: 4px solid #ff9800; overflow-x: auto;">
+            <div style="line-height: 1.6;">
+<h1>Rollout Projection (OR)</h1>
+<p><strong>Overall Score</strong>: 0.6322 (0.6322021632 with <code>eval/evaluate_results.py</code>, all 1,320 instances, harness of <code>main</code> at 1cc8ee3)</p>
+<p>A causal, non-LLM controller. Each period it fits an online forecast mixture to the demand observed so far,
+keeps a belief over the orders that may still arrive, and picks an order by simulating
+capped base-stock candidates over a 16-period horizon with 128 sampled demand/supply futures.</p>
+<h2>What changed since the first version</h2>
+<p>The first version scored 0.6330 on the harness before fix #4. That harness removed lost orders from
+<code>in_transit_total</code>, and the policy used this to tell at once which orders were lost. With #4 lost orders stay in
+the total, so the stochastic branch was changed:</p>
+<ul>
+<li>It no longer uses <code>in_transit_total</code>. It learns only from its own orders and the arrivals.</li>
+<li>The first order in the rollout uses the expected units still to arrive. Later simulated orders use the open
+  orders of their own path.</li>
+</ul>
+<p>No setting was tuned for this change. The 880 results with fixed lead times (0 and 4) are identical to the first version.
+The description of lead time 4 below is also corrected: that branch never used the rollout.</p>
+<h2>Approach</h2>
+<ul>
+<li><strong>Forecasts:</strong> a bank of raw- and log-space level/trend/seasonal models with shared level uncertainty,
+  weighted by online likelihood, plus causal category/calendar priors from the product description and dates.</li>
+<li><strong>Supply:</strong> actual lead times and losses are never observed. For <code>lead_time_stochastic</code> the policy assumes the
+  documented law: each order arrives after 1, 2 or 3 periods or never, 1/4 each. Under that law it keeps the exact
+  posterior over the units still to arrive, given its past orders and the arrivals.</li>
+<li><strong>Decision:</strong> for lead time 0, a deterministic quadrature of the forecast mixture gives the order. For lead time 4,
+  the order comes from sampled forecasts and the known open orders. For stochastic lead times, capped base-stock
+  candidates are scored by Monte Carlo rollout (common random numbers, 128 paths, horizon 16) and their first orders
+  are averaged with weights that favour the best candidates. A Numba kernel runs the rollout.</li>
+<li>No LLM, no file or network access, no future demand or hidden lead times at decision time.</li>
+</ul>
+<p>Several components are independent implementations inspired by
+<a href="https://arxiv.org/abs/2609.19760">SabreAgent</a> (forecast bank, surplus clearance, capped-policy search).
+This is not the SabreAgent authors' code.</p>
+<h2>Results</h2>
+<table>
+<thead>
+<tr>
+<th>Cell</th>
+<th style="text-align: right;">First version (harness before #4)</th>
+<th style="text-align: right;">This version (harness with #4)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>real / L=0</td>
+<td style="text-align: right;">0.7950</td>
+<td style="text-align: right;">0.7950</td>
+</tr>
+<tr>
+<td>real / L=4</td>
+<td style="text-align: right;">0.4401</td>
+<td style="text-align: right;">0.4401</td>
+</tr>
+<tr>
+<td>real / stochastic</td>
+<td style="text-align: right;">0.4710</td>
+<td style="text-align: right;">0.4555</td>
+</tr>
+<tr>
+<td>synthetic / L=0</td>
+<td style="text-align: right;">0.8675</td>
+<td style="text-align: right;">0.8675</td>
+</tr>
+<tr>
+<td>synthetic / L=4</td>
+<td style="text-align: right;">0.6773</td>
+<td style="text-align: right;">0.6773</td>
+</tr>
+<tr>
+<td>synthetic / stochastic</td>
+<td style="text-align: right;">0.5150</td>
+<td style="text-align: right;">0.5235</td>
+</tr>
+<tr>
+<td><strong>overall</strong></td>
+<td style="text-align: right;"><strong>0.6330</strong></td>
+<td style="text-align: right;"><strong>0.6322</strong></td>
+</tr>
+</tbody>
+</table>
+<p>The first version of this file compared the score with SabreAgent's 0.6311. That comparison is removed: the
+SabreAgent paper uses the accounting in which lost orders leave the in-transit total (its Proposition 9), so its
+stochastic cells and overall score are not like for like with the new ones here.</p>
+<h2>Reproduce</h2>
+<pre><code class="language-bash">git lfs pull
+pip install -r &quot;results/Rollout Projection (OR)/requirements.txt&quot;
+python &quot;results/Rollout Projection (OR)/run.py&quot; --output-dir my_run
+python eval/evaluate_results.py --submission-dir my_run
+</code></pre>
+<p><code>run.py</code> only swaps <code>ExamplePolicy</code> for <code>InventoryBenchPolicy</code> and calls the unmodified
+<code>eval/run_baseline_policy.py</code>. It needs the harness with fix #4. The policy is deterministic (fixed seeds); a rerun
+reproduces every order in <code>results/</code> exactly. Runtime is about 4 to 7 minutes on one CPU core.</p>
+<h2>Limitations (please read)</h2>
+<ul>
+<li><strong>Not a blind test.</strong> The policy was developed over many iterations on these same 1,320 public instances.
+  The 128 rollout paths (chosen over 16/32/64) were selected on freshly generated cases only,
+  but earlier design choices were informed by benchmark scores. Treat 0.6322 as a development-set result.</li>
+<li><strong>Simulated losses are known too early.</strong> Inside the rollout, a simulated future loss is treated as known at once.
+  In the real harness it is not revealed. So later simulated orders are better informed than real ones.</li>
+<li><strong>The supply law is assumed, not learned.</strong> The belief and the rollout always use 1/4 each for 1, 2, 3 periods and
+  never. They would be wrong under another loss rate.</li>
+<li><strong>Small effect of the path count.</strong> Measured again on the new harness, 128 paths score 0.6322 and 32 paths 0.6318
+  on the benchmark.</li>
+<li><strong>Generated-case checks are from the first version and were not repeated.</strong> On the old harness, going from 32 to 128
+  paths changed the score by -0.0004 on 288 fresh generated cases (paired 95% bootstrap [-0.0026, +0.0016]). With
+  simulated supply survival of 0.50 / 0.75 / 0.95 the change was +0.0076 / -0.0004 / -0.0015. The new stochastic
+  branch has not been tested on fresh cases.</li>
+<li><strong>Input-type sensitivity.</strong> Orders can differ when equal-valued demands are passed as <code>int</code> versus <code>float</code>
+  in <code>initial_samples</code>. The scores above use the stock runner, which passes the CSV values as read by pandas.
+  A variant that converts all demand inputs to float scores 0.6320 overall (measured again on the new harness;
+  0.63283 in the first version).</li>
+<li>Requires <code>numba</code>, which is not in the project dependencies.</li>
+</ul>
+            </div>
+          </div>
+
+          <p><a href="../leaderboard.html">← Back to leaderboard</a></p>
+        </div>
+      </article>
+    </div>
+  </main>
+</body>
+</html>
