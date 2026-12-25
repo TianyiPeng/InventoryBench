@@ -4,62 +4,19 @@ This directory contains the static HTML website for InventoryBench.
 
 ## Structure
 
-```
-leaderboard_website/
-├── index.html              # Homepage
-├── leaderboard.html        # Full leaderboard page
-├── dataset.html            # Dataset documentation
-├── build_stats.py          # Script to generate leaderboard data
-├── generate_detail_pages.py # Script to generate detail pages
-├── serve.py                # Local development server
-├── assets/
-│   └── css/
-│       └── main.css       # Stylesheet
-├── data/
-│   └── leaderboard.json   # Leaderboard data (generated)
-└── leaderboard/
-    ├── gemini-3-flash/
-    ├── gpt-5-mini/
-    └── grok-4.1-fast/
-        └── *.html          # Detail pages for each LLM+Method combination
-```
+- `index.html`, `leaderboard.html`, `dataset.html`: hand-written pages
+- `assets/css/main.css`, `assets/js/leaderboard.js`: styles and the leaderboard table
+- `entries.json`: authors and notes for external submissions
+- `build_site.py`: generates `leaderboard_data.json` and the method pages in `specifications/`
 
-## Usage
+## Adding a submission
 
-### 1. Generate Leaderboard Data
+1. Add the submission folder under `results/`.
+2. Add its authors (and a note, if needed) to `entries.json`.
+3. Run `pip install markdown && python docs/build_site.py`.
 
-Run the build script to aggregate benchmark results from `results/`:
+Result folders not listed in `entries.json` are shown as baselines from the paper.
 
-```bash
-python leaderboard_website/build_stats.py
-```
+## Preview
 
-This will:
-- Scan all `*_bench` directories in `results/`
-- Aggregate performance metrics from `benchmark_results.json` files
-- Generate `leaderboard_website/data/leaderboard.json`
-
-### 2. Generate Detail Pages
-
-After updating the leaderboard data, regenerate detail pages:
-
-```bash
-python leaderboard_website/generate_detail_pages.py
-```
-
-This creates HTML detail pages for each LLM+Method combination in the `leaderboard/` directory.
-
-### 3. Serve the Website
-
-```bash
-cd leaderboard_website
-python serve.py
-```
-
-Then open `http://127.0.0.1:8765/index.html` in your browser.
-
-## Notes
-
-- All paths in HTML files are relative, so the site works when served from this directory
-- The website is pure HTML/CSS/JavaScript with no build step required
-- Leaderboard data is embedded inline in the HTML pages
+Run `python docs/serve.py`, then open http://127.0.0.1:8765/index.html.
